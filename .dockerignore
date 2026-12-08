@@ -1,4 +1,11 @@
 node_modules
 .git
 .env
+cookies.txt
+*.log
+*.tmp
+.vscode
+data/issues
+uploads
+
 

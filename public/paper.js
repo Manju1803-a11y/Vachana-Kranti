@@ -16,10 +16,11 @@
   const datesCarousel = document.querySelector("#edition-dates-carousel");
   const bannerEditionName = document.querySelector("#banner-edition-name");
   const bannerEditionDate = document.querySelector("#banner-edition-date");
-  const bannerPageNum = document.querySelector("#banner-page-num");
+  const pageNumEl = document.querySelector("#banner-page-num");
   const prevPageBtn = document.querySelector("#prev-page-btn");
   const nextPageBtn = document.querySelector("#next-page-btn");
   const editionSelect = document.querySelector("#edition-select");
+  const fullscreenBtn = document.querySelector("#btn-fullscreen");
   const darkModeBtn = document.querySelector("#btn-dark-toggle");
   const darkModeIcon = document.querySelector("#dark-mode-icon");
   const menuToggleBtn = document.querySelector("#menu-toggle-btn");
@@ -71,10 +72,12 @@
 
   // Reader State
   let currentIssue = null;
+  let publicEditions = [];
   let pagesData = [];
   let currentPage = 1;
   let totalPages = 1;
   let deferredPrompt = null;
+  let pageNavListenersBound = false;
 
   // Zoom State
   let zoomScale = 1;
@@ -118,71 +121,87 @@
     return `${dd} ${mon} ${yyyy}`;
   }
 
-  // Build Recent Dates Carousel (Matching Screenshot 1)
+  // Build Recent Dates Carousel safely using DOM APIs
   function initDatesCarousel(activeDateStr) {
     if (!datesCarousel) return;
     datesCarousel.replaceChildren();
 
-    const baseDate = activeDateStr ? new Date(`${activeDateStr.slice(0, 10)}T00:00:00`) : new Date();
-    const daysToShow = 7;
+    const items = publicEditions.length > 0
+      ? publicEditions.slice(0, 7).map(ed => ({
+          iso: ed.date || activeDateStr,
+          url: ed.url || `/paper/${ed.alias || ed.id}`,
+          label: formatDateSlash(ed.date),
+          thumbSrc: ed.thumbnailUrl || `/media/${ed.id}/thumbnail/01-120.webp`,
+          isCurrent: currentIssue && ed.id === currentIssue.id
+        }))
+      : Array.from({ length: 7 }, (_, i) => {
+          const baseDate = activeDateStr ? new Date(`${activeDateStr.slice(0, 10)}T00:00:00`) : new Date();
+          const d = new Date(baseDate);
+          d.setDate(baseDate.getDate() - i);
+          const iso = d.toISOString().slice(0, 10);
+          return {
+            iso,
+            url: `/paper/${currentIssue?.alias || currentIssue?.id || "demo"}?date=${iso}`,
+            label: formatDateSlash(iso),
+            thumbSrc: currentIssue?.files?.[0]?.thumbnailUrl || `/media/${currentIssue?.id || "9cec51df7a48"}/thumbnail/01-120.webp`,
+            isCurrent: i === 0
+          };
+        });
 
-    for (let i = 0; i < daysToShow; i++) {
-      const d = new Date(baseDate);
-      d.setDate(baseDate.getDate() - i);
-      const iso = d.toISOString().slice(0, 10);
-      const slash = formatDateSlash(iso);
-
+    items.forEach((item, i) => {
       const circleItem = document.createElement("a");
-      circleItem.className = `date-thumb-circle ${i === 0 ? "active" : ""}`;
-      circleItem.href = `/paper/demo?date=${iso}`;
-      circleItem.title = `Read edition for ${slash}`;
-      circleItem.setAttribute("aria-label", `Edition date ${slash}`);
+      circleItem.className = `date-thumb-circle ${item.isCurrent || (i === 0 && !items.some(x => x.isCurrent)) ? "active" : ""}`;
+      circleItem.href = item.url;
+      circleItem.title = `Read edition for ${item.label}`;
+      circleItem.setAttribute("aria-label", `Edition date ${item.label}`);
 
-      const thumbSrc = currentIssue?.files?.[0]?.thumbnailUrl || `/media/${currentIssue?.id || "9cec51df7a48"}/thumbnail/01-120.webp`;
-      circleItem.innerHTML = `
-        <div class="thumb-avatar">
-          <img src="${thumbSrc}" alt="Page 1 preview" width="58" height="58" loading="lazy">
-          <span class="thumb-date-badge">${slash}</span>
-        </div>
-      `;
+      const avatar = document.createElement("div");
+      avatar.className = "thumb-avatar";
+      const img = document.createElement("img");
+      img.src = item.thumbSrc;
+      img.alt = "Page 1 preview";
+      img.width = 58;
+      img.height = 58;
+      img.loading = "lazy";
+      const badge = document.createElement("span");
+      badge.className = "thumb-date-badge";
+      badge.textContent = item.label;
 
-      circleItem.addEventListener("click", (e) => {
-        e.preventDefault();
-        document.querySelectorAll(".date-thumb-circle").forEach(el => el.classList.remove("active"));
-        circleItem.classList.add("active");
-        bannerEditionDate.textContent = slash;
-        window.history.replaceState(null, "", `/paper/demo?date=${iso}`);
-      });
-
+      avatar.append(img, badge);
+      circleItem.append(avatar);
       datesCarousel.appendChild(circleItem);
-    }
+    });
   }
 
   // Build Recent Editions List for Archive Modal & Footer
   function initArchiveLists() {
-    const dates = [
-      { iso: "2026-11-05", label: "05 Nov 2026 (ಇಂದಿನ ಪತ್ರಿಕೆ / Today)" },
-      { iso: "2026-11-04", label: "04 Nov 2026" },
-      { iso: "2026-11-03", label: "03 Nov 2026" },
-      { iso: "2026-11-02", label: "02 Nov 2026" },
-      { iso: "2026-11-01", label: "01 Nov 2026" },
-      { iso: "2026-10-31", label: "31 Oct 2026" },
-      { iso: "2026-10-30", label: "30 Oct 2026" }
-    ];
+    const items = publicEditions.length > 0
+      ? publicEditions.slice(0, 10).map(ed => ({
+          iso: ed.date || "",
+          label: `${formatDateReadable(ed.date)} — ${ed.name || ed.category || "Edition"}`,
+          url: ed.url
+        }))
+      : [
+          { iso: "2026-11-05", label: "05 Nov 2026 (Today)", url: "/paper/demo?date=2026-11-05" }
+        ];
 
     if (archiveRecentList) {
       archiveRecentList.replaceChildren();
-      dates.forEach(item => {
+      items.forEach(item => {
         const row = document.createElement("button");
         row.type = "button";
         row.className = "archive-item-btn";
-        row.innerHTML = `<span class="arch-icon">📅</span> <strong>${item.label}</strong>`;
+        const iconSpan = document.createElement("span");
+        iconSpan.className = "arch-icon";
+        iconSpan.textContent = "📅";
+        const strong = document.createElement("strong");
+        strong.textContent = item.label;
+        row.append(iconSpan, " ", strong);
         row.addEventListener("click", () => {
-          archiveModal.hidden = true;
-          document.body.classList.remove("modal-open");
-          bannerEditionDate.textContent = formatDateSlash(item.iso);
-          window.history.replaceState(null, "", `/paper/demo?date=${item.iso}`);
-          initDatesCarousel(item.iso);
+          closeArchiveModal();
+          if (item.url) {
+            window.location.assign(item.url);
+          }
         });
         archiveRecentList.appendChild(row);
       });
@@ -253,10 +272,26 @@
     });
   }
 
+  // Fullscreen toggle
+  if (fullscreenBtn) {
+    fullscreenBtn.addEventListener("click", () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
+  }
+
   // Edition selection dropdown
   if (editionSelect) {
     editionSelect.addEventListener("change", () => {
       const selected = editionSelect.value;
+      const matched = publicEditions.find(ed => ed.url === selected || ed.id === selected);
+      if (matched) {
+        window.location.assign(matched.url);
+        return;
+      }
       if (bannerEditionName) bannerEditionName.textContent = selected;
     });
   }
@@ -268,7 +303,7 @@
     currentPage = pageNum;
 
     // Update banner
-    if (bannerPageNum) bannerPageNum.textContent = String(currentPage);
+    if (pageNumEl) pageNumEl.textContent = String(currentPage);
 
     // Update bottom pagination
     document.querySelectorAll(".page-num-pill").forEach(pill => {
@@ -324,17 +359,40 @@
       pageCard.id = `page-card-${pageIndex}`;
       pageCard.dataset.page = String(pageIndex);
 
-      // Page header tag
+      // Page header tag (safe DOM nodes to prevent DOM XSS)
       const cardHeader = document.createElement("div");
       cardHeader.className = "page-card-header";
-      cardHeader.innerHTML = `
-        <span class="page-badge">PAGE ${pageIndex} / ${totalPages}</span>
-        <span class="page-actions-inline">
-          <button type="button" class="inline-tool-btn" data-action="zoom" data-src="${fullResUrl}" data-page="${pageIndex}">🔍 Zoom</button>
-          <button type="button" class="inline-tool-btn" data-action="crop" data-src="${fullResUrl}" data-page="${pageIndex}">✂ Crop</button>
-          <a class="inline-tool-btn" href="${fullResUrl}" download="vachana-kranti-p${pageIndex}.jpg">⬇ Download</a>
-        </span>
-      `;
+      const badge = document.createElement("span");
+      badge.className = "page-badge";
+      badge.textContent = `PAGE ${pageIndex} / ${totalPages}`;
+
+      const actionsInline = document.createElement("span");
+      actionsInline.className = "page-actions-inline";
+
+      const zoomBtn = document.createElement("button");
+      zoomBtn.type = "button";
+      zoomBtn.className = "inline-tool-btn";
+      zoomBtn.dataset.action = "zoom";
+      zoomBtn.dataset.src = fullResUrl;
+      zoomBtn.dataset.page = String(pageIndex);
+      zoomBtn.textContent = "🔍 Zoom";
+
+      const cropBtn = document.createElement("button");
+      cropBtn.type = "button";
+      cropBtn.className = "inline-tool-btn";
+      cropBtn.dataset.action = "crop";
+      cropBtn.dataset.src = fullResUrl;
+      cropBtn.dataset.page = String(pageIndex);
+      cropBtn.textContent = "✂ Crop";
+
+      const dlLink = document.createElement("a");
+      dlLink.className = "inline-tool-btn";
+      dlLink.href = fullResUrl;
+      dlLink.download = `vachana-kranti-p${pageIndex}.jpg`;
+      dlLink.textContent = "⬇ Download";
+
+      actionsInline.append(zoomBtn, cropBtn, dlLink);
+      cardHeader.append(badge, actionsInline);
       pageCard.appendChild(cardHeader);
 
       // Image container
@@ -369,34 +427,38 @@
       paginationTrack.appendChild(pillBtn);
     });
 
-    // Delegate inline tool clicks
-    pagesStack.addEventListener("click", (e) => {
-      const btn = e.target.closest(".inline-tool-btn");
-      if (!btn) return;
-      const action = btn.dataset.action;
-      const src = btn.dataset.src;
-      const page = Number(btn.dataset.page);
-      if (action === "zoom") {
-        openZoomModal(src, page);
-      } else if (action === "crop") {
-        openCropModal(src, page);
+    if (!pageNavListenersBound) {
+      pageNavListenersBound = true;
+
+      // Delegate inline tool clicks once
+      pagesStack.addEventListener("click", (e) => {
+        const btn = e.target.closest(".inline-tool-btn");
+        if (!btn) return;
+        const action = btn.dataset.action;
+        const src = btn.dataset.src;
+        const page = Number(btn.dataset.page);
+        if (action === "zoom") {
+          openZoomModal(src, page);
+        } else if (action === "crop") {
+          openCropModal(src, page);
+        }
+      });
+
+      // Floating Prev/Next Buttons
+      if (prevPageBtn) {
+        prevPageBtn.addEventListener("click", () => {
+          if (currentPage > 1) scrollToPage(currentPage - 1);
+        });
       }
-    });
+      if (nextPageBtn) {
+        nextPageBtn.addEventListener("click", () => {
+          if (currentPage < totalPages) scrollToPage(currentPage + 1);
+        });
+      }
+    }
 
     // Setup IntersectionObserver for Smooth Scroll Page Detection
     setupScrollObserver();
-
-    // Floating Prev/Next Buttons
-    if (prevPageBtn) {
-      prevPageBtn.addEventListener("click", () => {
-        if (currentPage > 1) scrollToPage(currentPage - 1);
-      });
-    }
-    if (nextPageBtn) {
-      nextPageBtn.addEventListener("click", () => {
-        if (currentPage < totalPages) scrollToPage(currentPage + 1);
-      });
-    }
 
     setCurrentPage(1);
   }
@@ -839,20 +901,28 @@
       archiveGoBtn.addEventListener("click", () => {
         const val = archiveDatePicker.value;
         if (!val) return;
+        const matchingEdition = publicEditions.find(ed => ed.date === val);
         closeArchiveModal();
+        if (matchingEdition) {
+          window.location.assign(matchingEdition.url);
+          return;
+        }
         bannerEditionDate.textContent = formatDateSlash(val);
-        window.history.replaceState(null, "", `/paper/demo?date=${val}`);
+        window.history.replaceState(null, "", `/paper/${currentIssue?.alias || currentIssue?.id || "demo"}?date=${val}`);
         initDatesCarousel(val);
       });
     }
   }
 
-  // Info modal for Footer links
+  // Info modal for Footer & Mobile Drawer links
   function initFooterLinks() {
-    const showInfo = (title, html) => {
+    const showInfo = (title, bodyText) => {
       if (!infoModal) return;
       infoModalTitle.textContent = title;
-      infoModalContent.innerHTML = html;
+      infoModalContent.replaceChildren();
+      const p = document.createElement("p");
+      p.textContent = bodyText;
+      infoModalContent.append(p);
       infoModal.hidden = false;
       document.body.classList.add("modal-open");
     };
@@ -866,22 +936,57 @@
 
     document.querySelector("#link-privacy")?.addEventListener("click", (e) => {
       e.preventDefault();
-      showInfo("Privacy Policy", "<p>ವಚನ ಕ್ರಾಂತಿ (Vachana Kranti) respects your privacy. We do not collect personal identifying information without your consent. Reader session statistics are collected purely to maintain quality and performance.</p>");
+      showInfo("Privacy Policy", "ವಚನ ಕ್ರಾಂತಿ (Vachana Kranti) respects your privacy. We do not collect personal identifying information without your consent. Reader session statistics are collected purely to maintain quality and performance.");
     });
 
     document.querySelector("#link-disclaimer")?.addEventListener("click", (e) => {
       e.preventDefault();
-      showInfo("Disclaimer", "<p>All news reports, opinions, and images published in Vachana Kranti ePaper are the property of Vachana Kranti Publications. Unauthorized commercial re-publication is strictly prohibited.</p>");
+      showInfo("Disclaimer", "All news reports, opinions, and images published in Vachana Kranti ePaper are the property of Vachana Kranti Publications. Unauthorized commercial re-publication is strictly prohibited.");
     });
 
     document.querySelector("#link-terms")?.addEventListener("click", (e) => {
       e.preventDefault();
-      showInfo("Terms And Conditions", "<p>By accessing Vachana Kranti digital edition, you agree to comply with our Terms of Use. Readers are welcome to read, zoom, and share article clippings for personal, non-commercial purposes.</p>");
+      showInfo("Terms And Conditions", "By accessing Vachana Kranti digital edition, you agree to comply with our Terms of Use. Readers are welcome to read, zoom, and share article clippings for personal, non-commercial purposes.");
     });
 
     document.querySelector("#link-social")?.addEventListener("click", (e) => {
       e.preventDefault();
-      showInfo("Social Pages", "<p>Follow Vachana Kranti on social media:</p><ul><li><a href='https://facebook.com' target='_blank' rel='noopener'>Facebook: Vachana Kranti News</a></li><li><a href='https://twitter.com' target='_blank' rel='noopener'>Twitter / X: @vknewsbdr</a></li><li><a href='https://instagram.com' target='_blank' rel='noopener'>Instagram: @vachanakranti</a></li><li><a href='https://whatsapp.com' target='_blank' rel='noopener'>WhatsApp Channel</a></li></ul>");
+      if (!infoModal) return;
+      infoModalTitle.textContent = "Social Pages";
+      infoModalContent.replaceChildren();
+      const intro = document.createElement("p");
+      intro.textContent = "Follow Vachana Kranti on social media:";
+      const ul = document.createElement("ul");
+      [
+        ["https://facebook.com", "Facebook: Vachana Kranti News"],
+        ["https://twitter.com", "Twitter / X: @vknewsbdr"],
+        ["https://instagram.com", "Instagram: @vachanakranti"],
+        ["https://whatsapp.com", "WhatsApp Channel"]
+      ].forEach(([href, text]) => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = text;
+        li.append(a);
+        ul.append(li);
+      });
+      infoModalContent.append(intro, ul);
+      infoModal.hidden = false;
+      document.body.classList.add("modal-open");
+    });
+
+    document.querySelector("#drawer-about-btn")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (mobileNavDrawer) mobileNavDrawer.hidden = true;
+      showInfo("About Vachana Kranti", "Vachana Kranti is a digital Kannada e-paper publishing platform delivering daily editions cleanly across mobile and desktop devices.");
+    });
+
+    document.querySelector("#drawer-contact-btn")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (mobileNavDrawer) mobileNavDrawer.hidden = true;
+      showInfo("Contact Us", "For editorial inquiries or reader feedback, please visit our official Information pages or Social channels.");
     });
   }
 
@@ -901,55 +1006,105 @@
   // ==========================================
   // 🚀 MAIN ISSUE LOADER
   // ==========================================
+  function renderUnavailableState(message, canRetry) {
+    if (!statusEl) return;
+    statusEl.hidden = false;
+    statusEl.className = "reader-status reader-error";
+    statusEl.replaceChildren();
+
+    const card = document.createElement("div");
+    card.className = "reader-unavailable";
+    const mark = document.createElement("div");
+    mark.className = "reader-unavailable-mark";
+    mark.textContent = "VK";
+    const heading = document.createElement("h2");
+    heading.textContent = canRetry ? "Temporarily Unavailable" : "Edition Unavailable";
+    const desc = document.createElement("p");
+    desc.textContent = message;
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "margin-top:18px; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;";
+    if (canRetry) {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "button button-primary";
+      retryBtn.textContent = "Try Again";
+      retryBtn.addEventListener("click", () => loadEdition());
+      actions.append(retryBtn);
+    }
+    const homeLink = document.createElement("a");
+    homeLink.href = "/paper";
+    homeLink.className = "button button-light";
+    homeLink.textContent = "Open Latest Edition";
+    actions.append(homeLink);
+
+    card.append(mark, heading, desc, actions);
+    statusEl.append(card);
+    if (stageWrapper) stageWrapper.hidden = true;
+  }
+
+  async function loadPublicArchive() {
+    try {
+      const resp = await fetch("/api/reader/archive");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      publicEditions = Array.isArray(data.editions) ? data.editions : [];
+      if (editionSelect && publicEditions.length > 0) {
+        editionSelect.replaceChildren();
+        publicEditions.forEach((ed) => {
+          const opt = document.createElement("option");
+          opt.value = ed.url;
+          opt.textContent = `${ed.name} (${formatDateSlash(ed.date)})`;
+          if (currentIssue && ed.id === currentIssue.id) opt.selected = true;
+          editionSelect.append(opt);
+        });
+      }
+      initArchiveLists();
+      initDatesCarousel(selectedDateParam || currentIssue?.date || new Date().toISOString().slice(0, 10));
+    } catch {}
+  }
+
   async function loadEdition() {
     try {
       const targetKey = issueKey || "demo";
       const resp = await fetch(`/api/reader/${encodeURIComponent(targetKey)}`);
       if (!resp.ok) {
-        throw new Error(`Failed to load edition (HTTP ${resp.status})`);
+        const errPayload = await resp.json().catch(() => ({}));
+        const isRecoverable = resp.status === 503 || resp.status >= 500;
+        const msg = errPayload.error || (isRecoverable ? "Storage is temporarily unavailable." : "This edition is unavailable or not yet published.");
+        renderUnavailableState(msg, isRecoverable);
+        return;
       }
       const data = await resp.json();
       currentIssue = data.issue;
 
       if (!currentIssue) {
-        throw new Error("Edition data not found");
+        renderUnavailableState("Edition data not found.", false);
+        return;
       }
 
       // Title & Date setup
-      const activeDate = selectedDateParam || currentIssue.date || "2026-11-05";
+      const activeDate = selectedDateParam || currentIssue.date || new Date().toISOString().slice(0, 10);
       const formattedDate = formatDateSlash(activeDate);
 
       if (bannerEditionDate) bannerEditionDate.textContent = formattedDate;
-      if (bannerEditionName) bannerEditionName.textContent = currentIssue.category || "Main Edition";
+      if (bannerEditionName) bannerEditionName.textContent = currentIssue.name || currentIssue.category || "Main Edition";
       document.title = `${currentIssue.name || "Main Edition"} (${formattedDate}) — ವಚನ ಕ್ರಾಂತಿ`;
 
       // Render carousel
       initDatesCarousel(activeDate);
 
-      // Render all 8 pages
+      // Render all pages
       renderPages(currentIssue.files, currentIssue.id);
 
       // Display stage
       if (statusEl) statusEl.hidden = true;
       if (stageWrapper) stageWrapper.hidden = false;
 
+      // Load archive list asynchronously for carousel & edition selector
+      loadPublicArchive();
     } catch (err) {
-      console.warn("Could not load from API, falling back to local demo edition:", err.message);
-      // Fallback demo issue
-      const demoFiles = Array.from({ length: 8 }, (_, i) => ({
-        name: `Page ${i + 1}`,
-        path: `0${i + 1}.jpg`,
-        type: "image/jpeg"
-      }));
-
-      const activeDate = selectedDateParam || "2026-11-05";
-      if (bannerEditionDate) bannerEditionDate.textContent = formatDateSlash(activeDate);
-      if (bannerEditionName) bannerEditionName.textContent = "Main Edition";
-      initDatesCarousel(activeDate);
-      renderPages(demoFiles, "9cec51df7a48");
-
-      if (statusEl) statusEl.hidden = true;
-      if (stageWrapper) stageWrapper.hidden = false;
+      renderUnavailableState(err.message || "Could not load this edition right now.", true);
     }
   }
 

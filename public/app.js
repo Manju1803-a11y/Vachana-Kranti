@@ -21,10 +21,20 @@ let editingCategory = null;
 let pages = [];
 let editingPage = null;
 let noticeTimer = null;
+let csrfToken = "";
+let selectedUploadFiles = [];
+let editingExistingFilesOrder = null;
 
 function localDateValue(date = new Date()) {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 10);
+}
+
+function localDateTimeValue(value) {
+  const d = value ? new Date(value) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
 }
 
 function formatDate(value, options = { year: "numeric", month: "short", day: "numeric" }) {
@@ -64,7 +74,12 @@ function showToast(message, isError = false) {
 }
 
 async function requestJson(url, options = {}) {
-  const response = await fetch(url, options);
+  const method = String(options.method || "GET").toUpperCase();
+  const headers = { ...(options.headers || {}) };
+  if (csrfToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    headers["X-CSRF-Token"] = csrfToken;
+  }
+  const response = await fetch(url, { ...options, headers });
   let result = null;
   const rawText = await response.text();
   try {
@@ -80,21 +95,46 @@ async function requestJson(url, options = {}) {
   return result;
 }
 
+function syncFileInputFromOrder() {
+  const transfer = new DataTransfer();
+  selectedUploadFiles.forEach((f) => transfer.items.add(f));
+  fileInput.files = transfer.files;
+}
+
 function renderSelectedFiles() {
-  const files = readableFiles(fileInput.files);
-  fileCount.textContent = `${files.length} ${files.length === 1 ? "file" : "files"}`;
+  const isNewSelection = selectedUploadFiles.length > 0;
+  const displayList = isNewSelection
+    ? selectedUploadFiles.map((file, idx) => ({ name: file.name, size: file.size, isPdf: file.name.toLowerCase().endsWith(".pdf"), idx, isNew: true }))
+    : (editingExistingFilesOrder || []).map((file, idx) => ({ name: `${file.name} (${file.path})`, size: file.size, isPdf: String(file.type || "").includes("pdf"), idx, isNew: false }));
+  fileCount.textContent = isNewSelection ? `${selectedUploadFiles.length} ${selectedUploadFiles.length === 1 ? "file" : "files"}` : (editingExistingFilesOrder ? `${editingExistingFilesOrder.length} existing` : "0 files");
   fileList.replaceChildren();
-  files.forEach((file) => {
+  displayList.forEach((entry, idx) => {
     const row = document.createElement("li");
     const icon = document.createElement("span");
     const details = document.createElement("span");
     const size = document.createElement("small");
     icon.className = "file-type";
-    icon.textContent = file.name.toLowerCase().endsWith(".pdf") ? "PDF" : "IMG";
+    icon.textContent = entry.isPdf ? "PDF" : "IMG";
     details.className = "selected-file-name";
-    details.textContent = file.name;
-    size.textContent = formatBytes(file.size);
-    row.append(icon, details, size);
+    details.textContent = entry.name;
+    size.textContent = formatBytes(entry.size);
+    const actions = document.createElement("span");
+    actions.className = "file-order-actions";
+    const listArr = entry.isNew ? selectedUploadFiles : editingExistingFilesOrder;
+    const upBtn = document.createElement("button");
+    upBtn.type = "button"; upBtn.className = "file-order-btn"; upBtn.textContent = "↑"; upBtn.title = "Move page up"; upBtn.disabled = idx === 0;
+    upBtn.addEventListener("click", () => { if (idx === 0) return; [listArr[idx - 1], listArr[idx]] = [listArr[idx], listArr[idx - 1]]; if (entry.isNew) syncFileInputFromOrder(); renderSelectedFiles(); });
+    const downBtn = document.createElement("button");
+    downBtn.type = "button"; downBtn.className = "file-order-btn"; downBtn.textContent = "↓"; downBtn.title = "Move page down"; downBtn.disabled = idx === listArr.length - 1;
+    downBtn.addEventListener("click", () => { if (idx >= listArr.length - 1) return; [listArr[idx + 1], listArr[idx]] = [listArr[idx], listArr[idx + 1]]; if (entry.isNew) syncFileInputFromOrder(); renderSelectedFiles(); });
+    actions.append(upBtn, downBtn);
+    if (entry.isNew) {
+      const rem = document.createElement("button");
+      rem.type = "button"; rem.className = "file-order-btn"; rem.textContent = "×"; rem.title = "Remove file";
+      rem.addEventListener("click", () => { selectedUploadFiles.splice(idx, 1); syncFileInputFromOrder(); renderSelectedFiles(); });
+      actions.append(rem);
+    }
+    row.append(icon, details, size, actions);
     fileList.append(row);
   });
 }
@@ -544,6 +584,7 @@ async function loadIssues() {
 async function refreshData() {
   try {
     const result = await requestJson("/api/bootstrap");
+    if (result.csrfToken) csrfToken = result.csrfToken;
     categories.splice(0, categories.length, ...result.categories);
     defaultCategory = result.defaultCategory || categories[0];
     updateSelect(categorySelect, categories, categorySelect.value || defaultCategory);
@@ -586,6 +627,8 @@ function applyAdminBranding(settings) {
 function resetForm() {
   form.reset();
   editingId = null;
+  selectedUploadFiles = [];
+  editingExistingFilesOrder = null;
   document.querySelector("#publish-heading").textContent = "Create new edition";
   document.querySelector("#edit-file-note").hidden = true;
   document.querySelector("#issue-date").value = localDateValue();
@@ -610,6 +653,7 @@ function updateScheduleField() {
 function editIssue(issue) {
   resetForm();
   editingId = issue.id;
+  editingExistingFilesOrder = Array.isArray(issue.files) ? issue.files.map(f => ({ ...f })) : [];
   form.elements.name.value = issue.name;
   form.elements.alias.value = issue.alias || "";
   form.elements.date.value = issue.date;
@@ -618,10 +662,11 @@ function editIssue(issue) {
   form.elements.category.value = issue.category || "Main Edition";
   form.elements.status.value = issue.status || "public";
   form.elements.uploadType.value = issue.uploadType || "mixed";
-  form.elements.scheduledAt.value = issue.scheduledAt ? issue.scheduledAt.slice(0, 16) : "";
+  form.elements.scheduledAt.value = issue.scheduledAt ? localDateTimeValue(issue.scheduledAt) : "";
   document.querySelector("#publish-heading").textContent = "Edit edition";
   document.querySelector("#edit-file-note").hidden = false;
   document.querySelector("#reset-button").textContent = "Cancel editing";
+  renderSelectedFiles();
   updateScheduleField();
   setView("publish");
 }
@@ -640,7 +685,7 @@ function fileAsBase64(file) {
 
 async function saveIssue(event) {
   event.preventDefault();
-  const files = readableFiles(fileInput.files);
+  const files = selectedUploadFiles.length ? selectedUploadFiles : readableFiles(fileInput.files);
   if (!editingId && files.length === 0) {
     errorBox.textContent = "Choose at least one PDF or image page before deploying.";
     errorBox.hidden = false;
@@ -676,11 +721,12 @@ async function saveIssue(event) {
       category: form.elements.category.value,
       status: form.elements.status.value,
       uploadType: form.elements.uploadType.value,
-      scheduledAt: form.elements.scheduledAt.value ? new Date(form.elements.scheduledAt.value).toISOString() : ""
+      scheduledAt: (() => { if (!form.elements.scheduledAt.value) return ""; const d = new Date(form.elements.scheduledAt.value); if (Number.isNaN(d.getTime())) throw new Error("Please choose a valid schedule date and time."); return d.toISOString(); })()
     };
     const url = editingId ? `/api/issues/${editingId}` : "/api/issues";
     const method = editingId ? "PUT" : "POST";
     if (files.length) body.files = await Promise.all(files.map(fileAsBase64));
+    else if (editingId && Array.isArray(editingExistingFilesOrder) && editingExistingFilesOrder.length > 0) body.fileOrder = editingExistingFilesOrder.map(f => f.path);
     const result = await requestJson(url, {
       method,
       headers: { "Content-Type": "application/json" },
@@ -757,7 +803,7 @@ document.querySelector("#reset-button").addEventListener("click", () => {
   else form.reset();
 });
 document.querySelector("#issue-status").addEventListener("change", updateScheduleField);
-fileInput.addEventListener("change", renderSelectedFiles);
+fileInput.addEventListener("change", () => { selectedUploadFiles = readableFiles(fileInput.files); renderSelectedFiles(); });
 form.addEventListener("submit", saveIssue);
 searchInput.addEventListener("input", renderManageTable);
 statusFilter.addEventListener("change", renderManageTable);
@@ -791,7 +837,7 @@ issueRows.addEventListener("click", async (event) => {
     }
     if (action === "edit-pages") {
       editIssue(issue);
-      const uploadCol = document.querySelector("#upload-column");
+      const uploadCol = document.querySelector(".upload-column");
       if (uploadCol) {
         uploadCol.scrollIntoView({ behavior: "smooth", block: "center" });
         uploadCol.style.transition = "box-shadow 0.3s";
@@ -865,9 +911,8 @@ dropZone.addEventListener("dragleave", () => dropZone.classList.remove("is-dragg
 dropZone.addEventListener("drop", (event) => {
   event.preventDefault();
   dropZone.classList.remove("is-dragging");
-  const transfer = new DataTransfer();
-  [...fileInput.files, ...event.dataTransfer.files].forEach((file) => transfer.items.add(file));
-  fileInput.files = transfer.files;
+  selectedUploadFiles = [...selectedUploadFiles, ...readableFiles(event.dataTransfer.files)];
+  syncFileInputFromOrder();
   renderSelectedFiles();
 });
 document.addEventListener("paste", (event) => {
@@ -877,9 +922,8 @@ document.addEventListener("paste", (event) => {
     .map((item, index) => item.getAsFile() && new File([item.getAsFile()], `pasted-page-${Date.now()}-${index}.png`, { type: item.type }));
   const files = images.filter(Boolean);
   if (!files.length) return;
-  const transfer = new DataTransfer();
-  [...fileInput.files, ...files].forEach((file) => transfer.items.add(file));
-  fileInput.files = transfer.files;
+  selectedUploadFiles = [...selectedUploadFiles, ...files];
+  syncFileInputFromOrder();
   renderSelectedFiles();
   showToast(`${files.length} pasted page${files.length === 1 ? "" : "s"} added.`);
 });
@@ -1190,9 +1234,9 @@ async function handleImageUpload(file, type = "image") {
   if (file.size > maxBytes) {
     throw new Error(`File "${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed is ${type === "favicon" ? "2 MB" : "5 MB"}.`);
   }
-  const allowed = ["image/png", "image/jpeg", "image/webp", "image/svg+xml", "image/x-icon", "image/gif"];
+  const allowed = ["image/png", "image/jpeg", "image/webp", "image/x-icon", "image/vnd.microsoft.icon", "image/gif"];
   if (!allowed.includes(file.type)) {
-    throw new Error(`Unsupported image format (${file.type || file.name}). Please select a PNG, SVG, JPG, or WEBP image.`);
+    throw new Error(`Unsupported image format (${file.type || file.name}). Please select a PNG, ICO, JPG, WEBP, or GIF image.`);
   }
 
   const base64Data = await new Promise((resolve, reject) => {
@@ -1202,17 +1246,12 @@ async function handleImageUpload(file, type = "image") {
     reader.readAsDataURL(file);
   });
 
-  try {
-    const result = await requestJson("/api/upload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: file.name, data: base64Data, type: file.type })
-    });
-    return result.url;
-  } catch (err) {
-    console.warn("Server upload failed, using data URL:", err.message);
-    return base64Data;
-  }
+  const result = await requestJson("/api/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: file.name, data: base64Data, type: file.type })
+  });
+  return result.url;
 }
 
 // ── Schedule Publication Controller ────────────────────────────────────
@@ -1223,12 +1262,12 @@ function openScheduleModal(issue) {
   document.querySelector("#schedule-modal-title").textContent = `Schedule: ${issue.name || issue.title}`;
   const dtInput = document.querySelector("#schedule-datetime-input");
   if (issue.scheduledAt) {
-    dtInput.value = new Date(issue.scheduledAt).toISOString().slice(0, 16);
+    dtInput.value = localDateTimeValue(issue.scheduledAt);
   } else {
     const tmrw = new Date();
     tmrw.setDate(tmrw.getDate() + 1);
     tmrw.setHours(6, 0, 0, 0);
-    dtInput.value = tmrw.toISOString().slice(0, 16);
+    dtInput.value = localDateTimeValue(tmrw);
   }
   document.querySelector("#schedule-error").hidden = true;
   modal.hidden = false;
@@ -1538,6 +1577,49 @@ function initEnhancedFeatures() {
   document.querySelector("#close-area-modal")?.addEventListener("click", closeAreaMappingModal);
   document.querySelector("#btn-dismiss-area")?.addEventListener("click", closeAreaMappingModal);
   document.querySelector("#area-modal-backdrop")?.addEventListener("click", closeAreaMappingModal);
+
+  const overlayEl = document.querySelector("#area-overlay");
+  if (overlayEl) {
+    let drawing = false, startX = 0, startY = 0, previewBox = null;
+    overlayEl.addEventListener("pointerdown", (e) => {
+      if (!mappingIssue || e.target !== overlayEl) return;
+      const rect = overlayEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      drawing = true;
+      startX = ((e.clientX - rect.left) / rect.width) * 100;
+      startY = ((e.clientY - rect.top) / rect.height) * 100;
+      previewBox = document.createElement("div");
+      previewBox.className = "hotspot-box is-selected";
+      previewBox.style.left = startX + "%"; previewBox.style.top = startY + "%"; previewBox.style.width = "0%"; previewBox.style.height = "0%";
+      overlayEl.append(previewBox);
+      overlayEl.setPointerCapture?.(e.pointerId);
+    });
+    overlayEl.addEventListener("pointermove", (e) => {
+      if (!drawing || !previewBox) return;
+      const rect = overlayEl.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+      const curY = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+      previewBox.style.left = Math.min(startX, curX) + "%"; previewBox.style.top = Math.min(startY, curY) + "%";
+      previewBox.style.width = Math.abs(curX - startX) + "%"; previewBox.style.height = Math.abs(curY - startY) + "%";
+    });
+    const finishDraw = (e) => {
+      if (!drawing) return;
+      drawing = false;
+      try { overlayEl.releasePointerCapture?.(e.pointerId); } catch {}
+      if (!previewBox) return;
+      const x = parseFloat(previewBox.style.left) || 0, y = parseFloat(previewBox.style.top) || 0;
+      const width = parseFloat(previewBox.style.width) || 0, height = parseFloat(previewBox.style.height) || 0;
+      previewBox.remove(); previewBox = null;
+      if (width < 3 || height < 3) return;
+      mappingIssue.areas = mappingIssue.areas || [];
+      const count = mappingIssue.areas.filter(a => a.pageIndex === currentMappingPageIndex).length;
+      mappingIssue.areas.push({ pageIndex: currentMappingPageIndex, title: `Article #${count + 1}`, category: "Main News", summary: "", x, y, width, height });
+      const pageAreas = mappingIssue.areas.filter(a => a.pageIndex === currentMappingPageIndex);
+      selectHotspot(pageAreas.length - 1);
+    };
+    overlayEl.addEventListener("pointerup", finishDraw);
+    overlayEl.addEventListener("pointercancel", finishDraw);
+  }
 }
 
 // Hook into loadSettingsSection to update previews
